@@ -98,6 +98,7 @@ login_states = {}
 login_tasks = {}
 
 active_login_user = None
+MAX_QR_ATTEMPTS = 5
 
 
 # ==========================================
@@ -307,6 +308,7 @@ async def restore_telegram_session() -> bool:
 # START
 # ==========================================
 
+@dp.message(Command("help"))
 @dp.message(Command("start"))
 async def start_handler(message: Message):
 
@@ -314,7 +316,7 @@ async def start_handler(message: Message):
 
         await message.answer(
             "Telegram Login Bot\n\n"
-            "Login prosesi üçün əvvəlcə qrupda /login yaz."
+            "Login prosesi üçün şəxsi çatda /login yaz."
         )
         return
 
@@ -388,7 +390,7 @@ async def qr_login_flow(user_id: int):
 
         qr = await login_client.qr_login()
 
-        while True:
+        for attempt in range(MAX_QR_ATTEMPTS):
 
             if user_id not in login_states:
                 return
@@ -433,6 +435,15 @@ async def qr_login_flow(user_id: int):
                 )
 
                 if user_id not in login_states:
+                    return
+
+                if attempt + 1 >= MAX_QR_ATTEMPTS:
+                    await bot.send_message(
+                        user_id,
+                        "QR kodun vaxtı bitdi. Yenidən /login cəhd et."
+                    )
+                    await safe_disconnect(login_client)
+                    clear_login(user_id)
                     return
 
                 await qr.recreate()
@@ -523,10 +534,12 @@ async def login_handler(message: Message):
 
     global active_login_user
 
-    if not is_group(message):
+    if message.chat.type == "private":
+        user_id = message.from_user.id
+    elif is_group(message):
+        user_id = message.from_user.id
+    else:
         return
-
-    user_id = message.from_user.id
 
     if client is not None:
 
@@ -550,32 +563,78 @@ async def login_handler(message: Message):
         )
         return
 
-    try:
-
-        await bot.send_message(
-            user_id,
-            "QR login prosesi başladılır..."
-        )
-
-    except Exception:
-
-        await message.answer(
-            "Botla şəxsi çat aç və /start yaz. "
-            "Sonra yenidən /login istifadə et."
-        )
-        return
-
     active_login_user = user_id
 
-    await message.answer(
-        "QR kod şəxsi çatına göndəriləcək."
-    )
+    try:
+        if message.chat.type == "private":
+            await message.answer(
+                "QR login prosesi başladılır..."
+            )
+        else:
+            try:
+                await bot.send_message(
+                    user_id,
+                    "QR login prosesi başladılır..."
+                )
+            except Exception:
+                clear_login(user_id)
+                await message.answer(
+                    "Botla şəxsi çat aç və /start yaz. "
+                    "Sonra yenidən /login istifadə et."
+                )
+                return
+
+            await message.answer(
+                "QR kod şəxsi çatına göndəriləcək."
+            )
+    except Exception:
+        if active_login_user == user_id:
+            clear_login(user_id)
+        raise
+
+    if active_login_user != user_id:
+        return
 
     task = asyncio.create_task(
         qr_login_flow(user_id)
     )
 
     login_tasks[user_id] = task
+
+
+# ==========================================
+# CANCEL
+# ==========================================
+
+@dp.message(Command("cancel"))
+async def cancel_handler(message: Message):
+
+    if message.chat.type != "private":
+        return
+
+    user_id = message.from_user.id
+
+    if user_id not in login_states and active_login_user != user_id:
+
+        await message.answer(
+            "Aktiv login prosesi yoxdur."
+        )
+        return
+
+    task = login_tasks.get(user_id)
+
+    if task and task is not asyncio.current_task() and not task.done():
+        task.cancel()
+        await asyncio.gather(
+            task,
+            return_exceptions=True
+        )
+
+    await disconnect_login(user_id)
+
+    await message.answer(
+        "Login prosesi ləğv edildi."
+    )
 
 
 # ==========================================
@@ -602,7 +661,7 @@ async def private_message_handler(message: Message):
 
         await message.answer(
             "Aktiv login prosesi yoxdur. "
-            "Qrupda /login yaz."
+            "Şəxsi çatda /login yaz."
         )
         return
 
@@ -615,6 +674,10 @@ async def private_message_handler(message: Message):
         return
 
     login_client = state["client"]
+    login_task = asyncio.current_task()
+
+    if login_task is not None:
+        login_tasks[user_id] = login_task
 
     try:
 
@@ -658,36 +721,9 @@ async def private_message_handler(message: Message):
             "2FA login zamanı xəta baş verdi."
         )
 
-
-# ==========================================
-# CANCEL
-# ==========================================
-
-@dp.message(Command("cancel"))
-async def cancel_handler(message: Message):
-
-    if message.chat.type != "private":
-        return
-
-    user_id = message.from_user.id
-
-    if user_id not in login_states:
-
-        await message.answer(
-            "Aktiv login prosesi yoxdur."
-        )
-        return
-
-    task = login_tasks.get(user_id)
-
-    if task and not task.done():
-        task.cancel()
-
-    await disconnect_login(user_id)
-
-    await message.answer(
-        "Login prosesi dayandırıldı."
-    )
+    finally:
+        if login_tasks.get(user_id) is login_task:
+            login_tasks.pop(user_id, None)
 
 
 # ==========================================
