@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.session
+*.session-journal
+*session*.string
+*service-account*.json
+*serviceAccount*.json
+*-firebase-adminsdk-*.json
+*credential*.json
+chat-*.json
+*.pem
+*.key
+*.p12
+
+# Local tooling
+.idea/
+.vscode/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
